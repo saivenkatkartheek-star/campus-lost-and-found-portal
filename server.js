@@ -1,0 +1,16 @@
+require('dotenv').config();
+const express=require('express'), mongoose=require('mongoose'), bcrypt=require('bcryptjs'), jwt=require('jsonwebtoken');
+const app=express(); app.use(express.json()); app.use(express.static('public'));
+const User=mongoose.model('User',new mongoose.Schema({email:{type:String,unique:true,required:true},password:String}));
+const Item=mongoose.model('Item',new mongoose.Schema({name:{type:String,required:true},category:{type:String,required:true},description:{type:String,required:true},location:{type:String,required:true},type:{type:String,enum:['lost','found'],required:true},status:{type:String,enum:['open','recovered'],default:'open'},owner:{type:mongoose.Schema.Types.ObjectId,required:true}},{timestamps:true}));
+const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
+function auth(req,res,next){try{req.user=jwt.verify((req.headers.authorization||'').replace(/^Bearer /,''),process.env.JWT_SECRET).id;next()}catch{res.status(401).json({error:'Login required'})}}
+app.post('/api/register',wrap(async(req,res)=>{const {email,password}=req.body;if(typeof email!=='string'||!/^\S+@\S+\.\S+$/.test(email)||typeof password!=='string'||password.length<8)return res.status(400).json({error:'Valid email and 8-character password required'});await User.create({email:email.toLowerCase(),password:await bcrypt.hash(password,10)});res.status(201).json({message:'Registered'})}));
+app.post('/api/login',wrap(async(req,res)=>{const {email,password}=req.body;const u=typeof email==='string'&&await User.findOne({email:email.toLowerCase()});if(!u||typeof password!=='string'||!await bcrypt.compare(password,u.password))return res.status(401).json({error:'Invalid credentials'});res.json({token:jwt.sign({id:u.id},process.env.JWT_SECRET,{expiresIn:'2h'}),id:u.id})}));
+app.get('/api/items',wrap(async(req,res)=>res.json(await Item.find().sort({createdAt:-1}))));
+function fields(b){return Object.fromEntries(['name','category','description','location','type','status'].filter(k=>typeof b[k]==='string').map(k=>[k,b[k].trim()]))}
+app.post('/api/items',auth,wrap(async(req,res)=>res.status(201).json(await Item.create({...fields(req.body),owner:req.user}))));
+app.patch('/api/items/:id',auth,wrap(async(req,res)=>{const item=await Item.findOneAndUpdate({_id:req.params.id,owner:req.user},{$set:fields(req.body)},{new:true,runValidators:true});if(!item)return res.status(404).json({error:'Report not found or not yours'});res.json(item)}));
+app.delete('/api/items/:id',auth,wrap(async(req,res)=>{const item=await Item.findOneAndDelete({_id:req.params.id,owner:req.user});if(!item)return res.status(404).json({error:'Report not found or not yours'});res.json({message:'Deleted'})}));
+app.use((err,req,res,next)=>res.status(err.code===11000?409:['ValidationError','CastError'].includes(err.name)?400:500).json({error:err.code===11000?'Email already registered':err.name==='ValidationError'?'Invalid or missing fields':err.name==='CastError'?'Invalid ID':'Server error'}));
+if(!process.env.MONGODB_URI||!process.env.JWT_SECRET)throw Error('Set MONGODB_URI and JWT_SECRET');mongoose.connect(process.env.MONGODB_URI).then(()=>app.listen(process.env.PORT||3000,()=>console.log('Server ready'))).catch(e=>{console.error(e.message);process.exit(1)});
